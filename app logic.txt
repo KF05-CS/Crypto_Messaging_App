@@ -1,0 +1,72 @@
+		  +----------------------------------------------+
+                  |  [STEP 1] CA INITIALIZATION                  |
+                  |  - Generate CA Private Key (ca_key.pem)      |
+                  |  - Create Self-Signed Root Cert (ca_cert.pem)|
+                  +-----------------------+----------------------+
+                                          |
+                                          v (Hardcoded / Shared Offline)
+               +--------------------------+---------------------------+
+               |  Pre-provision: Copy ca_cert.pem to both instances    |
+               +--------------------------+---------------------------+
+                                          |
+        +---------------------------------+---------------------------------+
+        |                                                                   |
+        v (Instance A)                                                      v (Instance B)
++-------------------------------+                                   +-------------------------------+
+| [STEP 2] INITIALIZE INSTANCE A |                                   | [STEP 2] INITIALIZE INSTANCE B |
+| - Load/Gen RSA key pair       |                                   | - Load/Gen RSA key pair       |
+| - Check local cert. Valid?    |                                   | - Check local cert. Valid?    |
++---------------+---------------+                                   +---------------+---------------+
+                |                                                                   |
+                | (If Missing or Expired)                                           | (If Missing or Expired)
+                v                                                                   v
++-------------------------------+                                   +-------------------------------+
+| CREATE CSR                    |                                   | CREATE CSR                    |
+| - Wrap Identity & Public Key  |                                   | - Wrap Identity & Public Key  |
++---------------+---------------+                                   +---------------+---------------+
+                |                                                                   |
+                | POST /enroll (or /renew)                                          | POST /enroll (or /renew)
+                +------------------------> [ CA SERVER ] <--------------------------+
+                                           (Port 5000)
+                                           - Checks identity
+                                           - Signs with ca_key.pem
+                                           - Saves to issued/
+                                           - Returns X.509 cert
+                <--------------------------------+----------------------------------+
+                | (Saves local cert_a.pem)                                          | (Saves local cert_b.pem)
+                v                                                                   v
++-------------------------------+                                   +-------------------------------+
+| Instance A has cert_a.pem     |                                   | Instance B has cert_b.pem     |
++---------------+---------------+                                   +-------------------------------+
+                |
+                | "I want to chat with Instance B"
+                v
++---------------------------------------------------------------------------------------------------+
+| [STEP 3] CERTIFICATE RETRIEVAL & VERIFICATION (YOUR CORE CA PART)                                 |
+|                                                                                                   |
+| 1. Instance A asks CA:    GET /cert/instance_b                                                    |
+| 2. CA responds with:      instance_b_cert.pem                                                     |
+| 3. Instance A verifies:   [A] Is signature valid? (checks against trusted ca_cert.pem)            |
+|                           [B] Is it expired? (checks current time vs validity dates)              |
+|                           [C] Does identity match? (checks CN == "instance_b")                    |
+|                                                                                                   |
+|           [ Verification Fails ]                           [ Verification Succeeds ]              |
+|                     |                                                  |                          |
+|                     v                                                  v                          |
+|             ABORT Handshake!                                 Extract B's Public Key               |
++------------------------------------------------------------------------+--------------------------+
+                                                                         |
+                                                                         v
++------------------------------------------------------------------------+--------------------------+
+| [STEP 4] HANDOFF TO TEAMMATES (RSA KEY EXCHANGE)                                                  |
+| - Instance A encrypts a 128-bit AES session key (K0) using B's verified RSA public key           |
+| - Instance A sends encrypted K0 to Instance B                                                     |
+| - Instance B decrypts K0 using its private key (instance_b_priv.pem)                              |
++------------------------------------------------------------------------+--------------------------+
+                                                                         |
+                                                                         v
++------------------------------------------------------------------------+--------------------------+
+| [STEP 5] SYMMETRIC MESSAGING (AES-128)                                                            |
+| - Instance A encrypts message using K0 (AES-128-CBC) -> HTTP POST message to Instance B           |
+| - Instance B decrypts message using K0 -> Displays in UI                                          |
++---------------------------------------------------------------------------------------------------+
