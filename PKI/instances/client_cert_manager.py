@@ -36,6 +36,19 @@ CA_URL = "http://127.0.0.1:8080"
 CA_CERT_SOURCE = os.path.join(PKI, "ca", "certs", "ca_cert.pem")
 
 
+def configure(ca_url=None, ca_cert_source=None):
+    """Point this module at the CA. The app calls this from its config file.
+
+    The CA is not always on this computer: each VM talks to the host, so the
+    url and the trusted copy of the root certificate have to come from config.
+    """
+    global CA_URL, CA_CERT_SOURCE
+    if ca_url:
+        CA_URL = ca_url.rstrip("/")
+    if ca_cert_source:
+        CA_CERT_SOURCE = ca_cert_source
+
+
 def key_path(identity):
     return os.path.join(HERE, identity, "keys", identity + "_priv.pem")
 
@@ -205,7 +218,13 @@ def show_status(identity):
     print("valid now:", cert_utils.cert_is_current(cert))
 
 
-def verify_peer(my_identity, peer_identity):
+def fetch_peer_key(my_identity, peer_identity):
+    """Retrieve a peer certificate, verify it, and return its public key (n, e).
+
+    Raises RuntimeError when the certificate is missing, expired, not signed by
+    our CA, or belongs to someone else. In that case no key is returned, so the
+    caller has nothing to encrypt with and the message is never sent.
+    """
     # We use OUR copy of the CA certificate to check the other identity.
     if not os.path.exists(ca_path(my_identity)):
         raise RuntimeError("no trusted CA certificate. run setup first.")
@@ -215,6 +234,9 @@ def verify_peer(my_identity, peer_identity):
     if code != 200:
         raise RuntimeError(body.get("error", "could not get the certificate") + " (HTTP " + str(code) + ")")
 
+    if "certificate_pem" not in body:
+        raise RuntimeError("CA answer had no certificate")
+
     peer_cert = cert_utils.cert_from_text(body["certificate_pem"])
     ca_cert = cert_utils.load_cert(ca_path(my_identity))
 
@@ -223,9 +245,14 @@ def verify_peer(my_identity, peer_identity):
         public_key = cert_utils.verify_cert(peer_cert, ca_cert, peer_identity)
     except ValueError as err:
         # verification failed. do not continue to key exchange.
-        raise RuntimeError("certificate rejected, stop here. reason: " + str(err))
+        raise RuntimeError("certificate rejected: " + str(err))
 
-    n, e = cert_utils.key_to_tuple(public_key)
+    return cert_utils.key_to_tuple(public_key)
+
+
+def verify_peer(my_identity, peer_identity):
+    # Same work as fetch_peer_key, with the key printed for the command line.
+    n, e = fetch_peer_key(my_identity, peer_identity)
     print("verified", peer_identity)
     print("public key for rsa.py is (n, e)")
     print("n has", n.bit_length(), "bits, e =", e)

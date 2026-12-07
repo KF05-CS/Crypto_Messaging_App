@@ -1,19 +1,29 @@
 Crypto_Messaging_App/
-├── AES.py                          # Kermina & Maryam AES
-├── docs/                           # Project Documentation
-└── pki/							 # Aya & Hend CA 
+├── AES.py                      AES-128 from scratch (Kermina & Maryam)
+├── rsa.py                      RSA-1024 from scratch: keygen, key transport, sign
+├── messenger.py                sending side: verify -> handshake -> encrypt -> POST
+├── instance_server.py          receiving side: /session, /message, /health
+├── instance_app.py             desktop window (Tkinter)
+├── selftest.py                 end-to-end check with no GUI
+├── config/
+│   ├── instance_a.json         identity, ports, CA url, peers
+│   └── instance_b.json
+├── docs/                       Project Documentation
+│   ├── README.md               setup, protocol, Wireshark guide
+│   └── screenshots/
+└── PKI/                        (Aya & Hend) CA
     ├── ca/
-    │   ├── ca_server.py            # CA initialization + /enroll, /renew, /cert/<id>
-    │   ├── certs/                  # Root CA certificate (ca_cert.pem)
-    │   ├── issued/                 # Issued instance certificates
-    │   └── private/                # CA private key (ca_key.pem) — never share
+    │   ├── ca_server.py        CA initialization + /enroll, /renew, /cert/<id>
+    │   ├── certs/              Root CA certificate (ca_cert.pem)
+    │   ├── issued/             Issued instance certificates
+    │   └── private/            CA private key (ca_key.pem) — never share
     ├── instances/
-    │   ├── client_cert_manager.py  # Instance startup, CSR/renewal, peer verification
+    │   ├── client_cert_manager.py   Instance startup, CSR/renewal, peer verification
     │   ├── instance_a/
-    │   │   ├── certs/              # instance_a_cert.pem + trusted ca_cert.pem
-    │   │   └── keys/               # instance_a_priv.pem — never share
+    │   │   ├── certs/          instance_a_cert.pem + trusted ca_cert.pem
+    │   │   └── keys/           instance_a_priv.pem — never share
     │   └── instance_b/
-    │       ├── certs/              # instance_b_cert.pem + trusted ca_cert.pem
-    │       └── keys/               # instance_b_priv.pem — never share
+    │       ├── certs/          instance_b_cert.pem + trusted ca_cert.pem
+    │       └── keys/           instance_b_priv.pem — never share
     └── shared/
-        └── cert_utils.py           # CSR creation, X.509 signing, signature/expiry/CN checks
+        └── cert_utils.py       CSR creation, X.509 signing, signature/expiry/CN checks

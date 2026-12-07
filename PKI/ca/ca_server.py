@@ -22,8 +22,12 @@ sys.path.insert(0, SHARED)
 import rsa 
 import cert_utils
 
-HOST = "127.0.0.1"
-PORT = 8080
+# The CA listens on all interfaces by default, because the instances run in
+# other VMs and have to reach it over the virtual switch. Set CA_BIND_HOST to
+# 127.0.0.1 when both instances run on this same computer and you want the CA
+# closed to the network.
+HOST = os.environ.get("CA_BIND_HOST", "0.0.0.0")
+PORT = int(os.environ.get("CA_PORT", "8080"))
 CERT_DAYS = 30  # how long an instance certificate stays valid
 
 # folders next to this script
@@ -241,6 +245,8 @@ def main():
 
     print("CA listening on http://" + HOST + ":" + str(PORT))
     print("copy this file to each instance:", CERT_FILE)
+    print("  ... as PKI/instances/<identity>/certs/ca_cert.pem, or point")
+    print("      ca_cert_source in config/<identity>.json at it")
     print("CA private key stays in", KEY_FILE)
     try:
         server.serve_forever()

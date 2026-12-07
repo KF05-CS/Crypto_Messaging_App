@@ -1,0 +1,17 @@
+{
+  "identity": "instance_a",
+  "token": "token-instance-a",
+
+  "_comment_bind": "0.0.0.0 makes this instance reachable from the other VM. 127.0.0.1 is enough when both run on one machine.",
+  "bind_host": "0.0.0.0",
+  "bind_port": 5001,
+
+  "_comment_ca": "The CA runs once, on the host. Testing on one machine: http://127.0.0.1:8080 -- On the VMs: the host's switch address, e.g. http://192.168.50.1:8080",
+  "ca_url": "http://127.0.0.1:8080",
+  "ca_cert_source": "PKI/ca/certs/ca_cert.pem",
+
+  "_comment_peers": "identity -> base url. The address is routing only; the identity is what the certificate proves. On the VMs this becomes http://192.168.50.12:5002",
+  "peers": {
+    "instance_b": "http://127.0.0.1:5002"
+  }
+}

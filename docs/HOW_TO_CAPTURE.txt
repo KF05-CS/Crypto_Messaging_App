@@ -1,0 +1,225 @@
+HOW TO RUN THE APP AND CAPTURE THE TRAFFIC IN WIRESHARK
+=======================================================
+
+This file covers:
+  1. the ports the system uses
+  2. how to start everything
+  3. where to capture, for each setup
+  4. the filter that shows both connections
+  5. the exact steps that prove the message is encrypted
+  6. what to do when the capture is empty
+
+
+1. PORTS AND ADDRESSES
+----------------------
+
+  CA server                 port 8080     runs once, on the host
+  instance_a                port 5001     VM1
+  instance_b                port 5002     VM2
+
+  Default addresses used in this project:
+
+     host (CA)              192.168.50.1
+     VM1  instance_a        192.168.50.11
+     VM2  instance_b        192.168.50.12
+
+  If both instances run on one PC, all three are 127.0.0.1 with the same ports.
+
+  The self test uses different ports so it never collides with a running app:
+     CA 8080, instances 15001 / 15002, relay 16002
+
+
+2. HOW TO RUN IT
+----------------
+
+  2.1  Install the one Python dependency (once per machine)
+
+       python -m pip install -r PKI/requirements.txt
+
+  2.2  One PC only (fastest way to test)
+
+       terminal 1:  python PKI/ca/ca_server.py
+       terminal 2:  python instance_app.py instance_a
+       terminal 3:  python instance_app.py instance_b
+
+       The config files already point at 127.0.0.1, so nothing else to change.
+
+  2.3  Two VMs
+
+       On the host:      python PKI/ca/ca_server.py
+
+       In VM1:           python instance_app.py instance_a
+       In VM2:           python instance_app.py instance_b
+
+       In config/instance_a.json and config/instance_b.json change:
+
+           "ca_url"  ->  "http://192.168.50.1:8080"
+           "peers"   ->  "instance_b": "http://192.168.50.12:5002"
+                         "instance_a": "http://192.168.50.11:5001"
+
+       Copy PKI/ca/certs/ca_cert.pem into each VM at
+       PKI/instances/<identity>/certs/ca_cert.pem (the trusted copy).
+
+       Allow the ports through the firewall, once per VM:
+
+           VM1:  New-NetFirewallRule -DisplayName "CryptoMsg A" -Direction Inbound -Protocol TCP -LocalPort 5001 -Action Allow
+           VM2:  New-NetFirewallRule -DisplayName "CryptoMsg B" -Direction Inbound -Protocol TCP -LocalPort 5002 -Action Allow
+           host: New-NetFirewallRule -DisplayName "CryptoMsg CA" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
+
+  2.4  No GUI, automatic check
+
+       python selftest.py
+
+       It starts the CA, enrolls both instances, sends both ways, tries to
+       tamper, and records the bytes on the wire. It prints OK/FAIL per check
+       and exits 0 when everything passed.
+
+
+3. WHERE TO CAPTURE
+-------------------
+
+  This is the step that goes wrong most often. Pick the line that matches
+  your setup.
+
+  +-------------------------------------+-----------------------------------+
+  | instances running                   | capture on                        |
+  +-------------------------------------+-----------------------------------+
+  | both on one PC (127.0.0.1)          | "Adapter for loopback traffic     |
+  |                                     |  capture"                         |
+  | one per VM                          | INSIDE one VM, on its Ethernet    |
+  |                                     |  adapter                          |
+  | one on host, one in a VM            | the host's "vEthernet (<switch>)"  |
+  +-------------------------------------+-----------------------------------+
+
+  Why not capture on the host when both are in VMs:
+  a virtual switch is an L2 switch. Unicast between two VM ports is not copied
+  to the host's adapter, so the host capture stays empty and the app looks
+  broken when it is not.
+
+  For loopback capture, Wireshark's Npcap installer must have the option
+  "Support loopback traffic capture" ticked. Without it, 127.0.0.1 is invisible.
+
+  If you cannot install Wireshark inside a VM, Hyper-V can mirror one VM's
+  traffic to the other:
+
+       Set-VMNetworkAdapter -VMName VM1 -PortMirroring Source
+       Set-VMNetworkAdapter -VMName VM2 -PortMirroring Destination
+
+  then capture inside VM2.
+
+
+4. THE FILTER THAT SHOWS BOTH CONNECTIONS
+-----------------------------------------
+
+  Paste this into the Wireshark display filter bar and press Enter:
+
+       tcp.port == 5001 || tcp.port == 5002 || tcp.port == 8080
+
+  That one line shows all three connections at once:
+       port 8080  - instance to CA (enrollment, certificate retrieval)
+       port 5001  - anything addressed to instance_a
+       port 5002  - anything addressed to instance_b
+
+  If you only want the two instances talking to each other, without the CA:
+
+       tcp.port == 5001 || tcp.port == 5002
+
+  If you want both ends of the A <-> B conversation even when the traffic is
+  captured from a third place, filter on the pair of addresses:
+
+       ip.addr == 192.168.50.11 && ip.addr == 192.168.50.12
+
+  Useful narrower filters:
+
+       http.request.method == "POST"         only sends, not health checks
+       http.request.uri contains "message"   only the message endpoint
+       http.request.uri contains "session"   only the key handshake
+       http.request.uri contains "cert"      only certificate retrieval
+       http                              only HTTP, hide the TCP noise
+
+  If you want Wireshark to record only this traffic (capture filter, set
+  before starting the capture), use the same idea in BPF syntax:
+
+       port 5001 or port 5002 or port 8080
+
+  A single TCP connection carries both directions, so one of these filters
+  already shows the message going each way. Look for two POST /message
+  requests with opposite source addresses.
+
+
+5. THE STEPS THAT PROVE IT IS ENCRYPTED
+---------------------------------------
+
+  a) Start the capture. Packet captures do not backfill, so start it BEFORE
+     sending the message.
+
+  b) In the app, type a message and press Enter.
+
+  c) Apply the filter from section 4.
+
+  d) Find a POST /message request, right click it, choose
+     Follow -> HTTP Stream. You will see a JSON envelope whose "payload"
+     is one long run of hex.
+
+  e) In the app window, under "Crypto trace & wire data", press Copy.
+     That puts the exact ciphertext on the clipboard.
+
+  f) In Wireshark press Ctrl+F, set the search type to "Hex value",
+     paste, and press Find. It matches the bytes on the wire exactly.
+
+  g) Now Ctrl+F again, set the search type to "String", and search for the
+     words you typed. The result is zero matches. That is the proof.
+
+  What a captured request looks like:
+
+       POST /message HTTP/1.1
+       Host: 192.168.50.12:5002
+       Content-Type: application/json
+       Content-Length: 214
+
+       {"from": "instance_a",
+        "session_id": "9f3c7a18d2e4",
+        "payload": "584de3a8a4244c06f329fa8baa43e338..."}
+
+     The sender identity and the session id are plain because the receiving
+     side needs them to pick the right key. The message text, the recipient
+     and the timestamp are all inside "payload" and are not readable.
+
+  What the CA traffic looks like on port 8080:
+
+       POST /enroll      CSR + identity + token    -> certificate
+       GET  /cert/<id>   certificate in PEM         -> public, not secret
+
+     No private key ever appears in a capture. The CA rejects any request
+     body that contains "PRIVATE KEY".
+
+
+6. IF THE CAPTURE IS EMPTY
+--------------------------
+
+  - wrong interface: you picked Wi-Fi or Ethernet while the traffic is on
+    "vEthernet (...)" or on the loopback adapter
+  - capture started after the message was sent: clear it and send again
+  - VM to VM while capturing on the host: see section 3
+  - Windows Firewall blocked the connection: the app shows
+    "cannot reach http://..." and the packets never leave the sender
+  - loopback capture without Npcap loopback support: reinstall Npcap with
+    that option ticked
+  - the instance is not running: the app header shows "CA unreachable" for
+    the CA, and the banner reports the peer address it failed to reach
+
+
+7. IF WIRESHARK IS NOT AVAILABLE
+--------------------------------
+
+  python selftest.py
+
+  Step 8 of the output routes a real send through a recording TCP relay and
+  then asserts:
+
+       the capture is not empty
+       the plaintext never appears in the capture
+       the ciphertext does appear in the capture
+
+  It prints how many bytes were recorded. That is the same evidence a packet
+  capture gives, produced in one command.
