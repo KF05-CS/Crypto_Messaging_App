@@ -179,7 +179,7 @@ def main():
         check("A decrypted it to the original text",
               bool(reply) and reply[0]["text"] == "hi back from B", str(reply))
 
-        print("6. tampering is rejected")
+        print("6. tampering and replay are rejected")
         session_id, _key = messengers["instance_a"].active["instance_b"]
         flipped = payload[:-2] + ("00" if payload[-2:] != "00" else "11")
         status, body = post_json(
@@ -187,6 +187,12 @@ def main():
             {"from": "instance_a", "session_id": session_id, "payload": flipped},
         )
         check("a modified ciphertext is refused", status == 422, "got HTTP " + str(status))
+
+        status, _body = post_json(
+            "http://127.0.0.1:%d/message" % PORTS["instance_b"],
+            {"from": "instance_a", "session_id": session_id, "payload": payload},
+        )
+        check("a replayed message is refused", status == 409, "got HTTP " + str(status))
 
         print("7. unknown things are refused")
         status, _body = post_json(
