@@ -479,6 +479,7 @@ def main():
         config.get("bind_host", "0.0.0.0"),
         int(config.get("bind_port", 5001)),
         private_key,
+        client_cert_manager.fetch_peer_key,
     )
     server.start()
     print("listening on", config.get("bind_host"), "port", server.port)

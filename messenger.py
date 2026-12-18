@@ -1,7 +1,7 @@
 """The sending side of an instance: verify, handshake, encrypt, deliver.
 
 This is deliberately separate from the UI (so it can be tested with no display)
-and from instance_server (so the receiving side never calls the CA).
+and from instance_server. The sender verifies the receiver before sending.
 
 Order matters and is the same order the project description asks for:
   1. ask the CA for the other instance's certificate
@@ -112,7 +112,7 @@ class Messenger:
         note("1", "GET /cert/" + peer, "...")
         key = self._fetch_peer_key(self.identity, peer)
         note("1", "GET /cert/" + peer, "200")
-        note("2", "verify signature / dates / CN", "OK")
+        note("2", "verify signature / dates / CN / not revoked", "OK")
         self.peer_keys[peer] = key
         return key
 
@@ -133,8 +133,9 @@ class Messenger:
         if not text:
             raise RuntimeError("the message is empty")
 
-        # 3: key transport, once per session. The CA is only contacted here,
-        # and only if we have not already verified this peer.
+        # 3: key transport, once per session. The public key is fetched once,
+        # but revocation is checked on every send so a newly revoked peer
+        # cannot keep receiving messages on an old cached certificate.
         session = self.active.get(peer)
         count = 0 if session is None else self.session_counts.get((peer, session[0]), 0)
         if session is None or count >= ROTATE_EVERY:
@@ -145,8 +146,10 @@ class Messenger:
             note("3", detail, "200")
         else:
             session_id, key = session
-            note("1", "no CA request needed", "skipped")
-            note("2", "peer already verified", "skipped")
+            note("1", "GET /cert/" + peer + " + /revoked", "...")
+            self._fetch_peer_key(self.identity, peer)
+            note("1", "GET /cert/" + peer + " + /revoked", "200")
+            note("2", "verify signature / dates / CN / not revoked", "OK")
             note("3", "reuse session %s (%d/%d)" % (session_id[:8], count + 1, ROTATE_EVERY), "cached")
 
         # 4: everything meaningful goes inside the ciphertext, including the

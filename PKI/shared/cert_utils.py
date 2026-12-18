@@ -71,23 +71,31 @@ def key_to_tuple(public_key):
     return (numbers.n, numbers.e)
 
 
-def save_private_key(private_key, filepath):
-    # PEM is the text form of the key. This file stays on this computer.
-    # PKCS8 is the normal layout. No password, so the demo can open it easily.
+def save_private_key(private_key, filepath, password=None):
+    # PEM text. password is only for the CA key files.
+    # The library uses PBKDF2 and AES. Instance keys pass no password.
+    if password:
+        if isinstance(password, str):
+            password = password.encode("utf-8")
+        algorithm = serialization.BestAvailableEncryption(password)
+    else:
+        algorithm = serialization.NoEncryption()
     pem = private_key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
+        encryption_algorithm=algorithm,
     )
     with open(filepath, "wb") as f:
         f.write(pem)
 
 
-def load_private_key(filepath):
-    # Read the PEM file back. password=None matches save_private_key.
+def load_private_key(filepath, password=None):
+    # no password means the file was saved in the clear
+    if isinstance(password, str):
+        password = password.encode("utf-8")
     with open(filepath, "rb") as f:
         pem = f.read()
-    return serialization.load_pem_private_key(pem, password=None)
+    return serialization.load_pem_private_key(pem, password=password)
 
 
 def save_cert(cert, filepath):
@@ -128,10 +136,35 @@ def create_root_certificate(ca_private_key, ca_identity="SimpleRootCA", days=365
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=1))  # start 1 minute ago, avoids clock problems
         .not_valid_after(now + timedelta(days=days))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)  # this one is a CA
+        .add_extension(x509.BasicConstraints(ca=True, path_length=1), critical=True)  # root may sign the intermediate
         .sign(ca_private_key, hashes.SHA256(), rsa_padding=padding.PKCS1v15())
     )
     return cert
+
+
+def create_intermediate_certificate(intermediate_private_key, root_private_key, root_cert, days=365):
+    # signed by the root, not by itself. path_length=0: it can sign instances only.
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SimpleIntermediateCA")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(root_cert.subject)
+        .public_key(intermediate_private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=days))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(root_private_key, hashes.SHA256(), rsa_padding=padding.PKCS1v15())
+    )
+    return cert
+
+
+def cert_is_ca(cert):
+    try:
+        return cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    except Exception:
+        return False
 
 
 def create_csr(identity, private_key):
@@ -184,6 +217,19 @@ def cert_is_current(cert):
     return cert.not_valid_before_utc <= now <= cert.not_valid_after_utc
 
 
+def utc_now_text():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def cert_is_revoked(cert, revoked_entries):
+    # the list stores dicts: identity, serial, revoked_at
+    serial = str(cert.serial_number)
+    for entry in revoked_entries or []:
+        if str(entry.get("serial")) == serial:
+            return True
+    return False
+
+
 def same_public_key(key_a, key_b):
     # Same key means same n and same e.
     a = key_a.public_numbers()
@@ -214,3 +260,11 @@ def verify_cert(cert, ca_cert, expected_identity):
 
     # All three checks passed, so the public key in the certificate can be used.
     return cert.public_key()
+
+
+def verify_chain(cert, intermediate_cert, root_cert, expected_identity):
+    # first the intermediate against our root copy, then the instance against the intermediate
+    if not cert_is_ca(intermediate_cert):
+        raise ValueError("intermediate certificate is not a CA")
+    verify_cert(intermediate_cert, root_cert, "SimpleIntermediateCA")
+    return verify_cert(cert, intermediate_cert, expected_identity)

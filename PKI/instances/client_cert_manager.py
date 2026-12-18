@@ -4,6 +4,7 @@
 #   python PKI/instances/client_cert_manager.py setup  instance_b token-instance-b
 #   python PKI/instances/client_cert_manager.py verify instance_a instance_b
 #   python PKI/instances/client_cert_manager.py status instance_a
+#   python PKI/instances/client_cert_manager.py revoke instance_b token-instance-b
 #
 # setup:
 #   1. copy the CA certificate from disk (this is the trusted copy, not an HTTP download)
@@ -12,8 +13,10 @@
 #   4. if our certificate is expired, POST /renew
 #
 # verify:
-#   download the other instance's certificate and check signature, dates, and identity.
-#   if any check fails we stop. we do not use that public key.
+#   get the intermediate cert and the other instance's cert.
+#   check intermediate with the root, then the instance with the intermediate.
+#   also check dates, the name, and the revoked list.
+#   if a check fails we stop and do not use that public key.
 
 import json
 import os
@@ -150,8 +153,8 @@ def send_csr(url_path, identity, token, private_key):
         raise RuntimeError("CA answer had no certificate")
 
     cert = cert_utils.cert_from_text(pem)
-    ca_cert = cert_utils.load_cert(ca_path(identity))
-    cert_utils.verify_cert(cert, ca_cert, identity)
+    root_cert, intermediate_cert = load_chain(identity)
+    cert_utils.verify_chain(cert, intermediate_cert, root_cert, identity)
 
     # The certificate must contain the public key that matches our private key.
     if not cert_utils.same_public_key(cert.public_key(), private_key.public_key()):
@@ -175,7 +178,14 @@ def setup(identity, token):
     state, cert = cert_state(identity)
 
     if state == "valid" and cert_utils.same_public_key(cert.public_key(), private_key.public_key()):
-        print("certificate is already valid")
+        # old certs were signed by the root. renew them so the intermediate is the issuer.
+        if cert_utils.read_identity(cert.issuer) == "SimpleIntermediateCA":
+            print("certificate is already valid")
+            return
+        print("certificate is not from the intermediate CA, renewing")
+        code, msg = send_csr("/renew", identity, token, private_key)
+        if code != 200:
+            raise RuntimeError(msg + " (HTTP " + str(code) + ")")
         return
 
     if state == "missing":
@@ -219,12 +229,8 @@ def show_status(identity):
 
 
 def fetch_peer_key(my_identity, peer_identity):
-    """Retrieve a peer certificate, verify it, and return its public key (n, e).
-
-    Raises RuntimeError when the certificate is missing, expired, not signed by
-    our CA, or belongs to someone else. In that case no key is returned, so the
-    caller has nothing to encrypt with and the message is never sent.
-    """
+    # returns (n, e). raises if the cert is missing, bad, or revoked.
+    # then the caller has no key and the message is not sent.
     # We use OUR copy of the CA certificate to check the other identity.
     if not os.path.exists(ca_path(my_identity)):
         raise RuntimeError("no trusted CA certificate. run setup first.")
@@ -238,16 +244,49 @@ def fetch_peer_key(my_identity, peer_identity):
         raise RuntimeError("CA answer had no certificate")
 
     peer_cert = cert_utils.cert_from_text(body["certificate_pem"])
-    ca_cert = cert_utils.load_cert(ca_path(my_identity))
+    root_cert, intermediate_cert = load_chain(my_identity)
 
     try:
-        # signature, validity period, and identity
-        public_key = cert_utils.verify_cert(peer_cert, ca_cert, peer_identity)
+        public_key = cert_utils.verify_chain(peer_cert, intermediate_cert, root_cert, peer_identity)
     except ValueError as err:
         # verification failed. do not continue to key exchange.
         raise RuntimeError("certificate rejected: " + str(err))
 
+    check_not_revoked(peer_cert)
     return cert_utils.key_to_tuple(public_key)
+
+
+def load_chain(identity):
+    # root cert is the file we copied. intermediate cert comes from the CA.
+    if not os.path.exists(ca_path(identity)):
+        raise RuntimeError("no trusted CA certificate. run setup first.")
+
+    code, body = http_json("GET", "/intermediate")
+    if code != 200:
+        raise RuntimeError(body.get("error", "could not get the intermediate certificate") + " (HTTP " + str(code) + ")")
+    if "certificate_pem" not in body:
+        raise RuntimeError("CA answer had no intermediate certificate")
+
+    root_cert = cert_utils.load_cert(ca_path(identity))
+    intermediate_cert = cert_utils.cert_from_text(body["certificate_pem"])
+    return root_cert, intermediate_cert
+
+
+def check_not_revoked(peer_cert):
+    # a cert can have a good signature and still be revoked
+    code, body = http_json("GET", "/revoked")
+    if code != 200:
+        raise RuntimeError(body.get("error", "could not get the revocation list") + " (HTTP " + str(code) + ")")
+    if cert_utils.cert_is_revoked(peer_cert, body.get("revoked")):
+        raise RuntimeError("certificate rejected: revoked")
+
+
+def revoke(identity, token):
+    code, body = http_json("POST", "/revoke", {"identity": identity, "token": token})
+    if code != 200:
+        raise RuntimeError(body.get("error", "CA refused the revoke request") + " (HTTP " + str(code) + ")")
+    print("revoked", identity, "serial", body.get("serial"))
+    return body
 
 
 def verify_peer(my_identity, peer_identity):
@@ -267,6 +306,7 @@ def usage():
     print("  python PKI/instances/client_cert_manager.py renew  <identity> <token>")
     print("  python PKI/instances/client_cert_manager.py status <identity>")
     print("  python PKI/instances/client_cert_manager.py verify <identity> <other_identity>")
+    print("  python PKI/instances/client_cert_manager.py revoke <identity> <token>")
     print("tokens in allowed_identities.json: instance_a / token-instance-a, instance_b / token-instance-b")
 
 
@@ -279,8 +319,8 @@ def main():
     cmd = args[0]
     identity = args[1]
 
-    # setup, enroll and renew need the token from allowed_identities.json
-    if cmd in ("setup", "enroll", "renew") and len(args) < 3:
+    # setup, enroll, renew and revoke need the token from allowed_identities.json
+    if cmd in ("setup", "enroll", "renew", "revoke") and len(args) < 3:
         usage()
         raise RuntimeError("missing token")
     if cmd == "verify" and len(args) < 3:
@@ -309,6 +349,10 @@ def main():
 
     if cmd == "verify":
         verify_peer(identity, args[2])
+        return
+
+    if cmd == "revoke":
+        revoke(identity, args[2])
         return
 
     usage()
