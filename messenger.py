@@ -59,6 +59,8 @@ class Messenger:
         self.session_counts = {}
         # (peer, session_id) -> outbound sequence number (1, 2, 3, ...) for replay protection
         self.send_seq = {}
+        # peer -> RSA public key already verified against the CA (fetched once) only 1 ca per-session
+        self.peer_keys = {}
 
     # ---------- sessions ----------
 
@@ -98,6 +100,22 @@ class Messenger:
         self.server.remember_session(peer, session_id, key)
         return session_id, key
 
+    # ---------- certificate cache ----------  only 1 ca/session
+
+    def _get_public_key(self, peer, note):
+        """Fetch + verify the peer's certificate only the first time."""
+        key = self.peer_keys.get(peer)
+        if key is not None:
+            note("1", "peer certificate already verified", "cached")
+            note("2", "verify signature / dates / CN", "cached")
+            return key
+        note("1", "GET /cert/" + peer, "...")
+        key = self._fetch_peer_key(self.identity, peer)
+        note("1", "GET /cert/" + peer, "200")
+        note("2", "verify signature / dates / CN", "OK")
+        self.peer_keys[peer] = key
+        return key
+
     # ---------- sending ----------
 
     def send(self, peer, text, step=None):
@@ -115,22 +133,20 @@ class Messenger:
         if not text:
             raise RuntimeError("the message is empty")
 
-        # 1 + 2: certificate retrieval and verification, before any key use.
-        note("1", "GET /cert/" + peer, "...")
-        public_key = self._fetch_peer_key(self.identity, peer)
-        note("1", "GET /cert/" + peer, "200")
-        note("2", "verify signature / dates / CN", "OK")
-
-        # 3: the key transport, once per session (rotate after ROTATE_EVERY messages).
+        # 3: key transport, once per session. The CA is only contacted here,
+        # and only if we have not already verified this peer.
         session = self.active.get(peer)
         count = 0 if session is None else self.session_counts.get((peer, session[0]), 0)
         if session is None or count >= ROTATE_EVERY:
+            public_key = self._get_public_key(peer, note) #only 1 ca/session 
             detail = "POST /session  (rotate AES key)" if session is not None else "POST /session  (RSA-wrapped K0)"
             note("3", detail, "...")
             session_id, key = self._handshake(peer, public_key)
             note("3", detail, "200")
         else:
             session_id, key = session
+            note("1", "no CA request needed", "skipped")
+            note("2", "peer already verified", "skipped")
             note("3", "reuse session %s (%d/%d)" % (session_id[:8], count + 1, ROTATE_EVERY), "cached")
 
         # 4: everything meaningful goes inside the ciphertext, including the
@@ -158,6 +174,8 @@ class Messenger:
             # The other side restarted and lost its session table. Hand over a
             # fresh key once rather than making the user retype the message.
             note("3", "receiver has no session, re-handshake", "retry")
+            self.peer_keys.pop(peer, None)          # force a fresh, verified cert   only 1 ca/session
+            public_key = self._get_public_key(peer, note)
             session_id, key = self._handshake(peer, public_key)
             seq, plain, payload = build_and_encrypt(session_id, key)
             code, answer = self._deliver(peer, session_id, payload)
