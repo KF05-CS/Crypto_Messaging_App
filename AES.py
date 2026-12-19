@@ -1,4 +1,5 @@
 import os
+from sha256_hmac import sha256, hmac_sha256, constant_time_equal
 
 S_BOX = (
     0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
@@ -242,12 +243,27 @@ def unpad_pkcs7(data: bytes) -> bytes:
     return data[:-pad_len] #validate and strip padding
 
 
-def encrypt_message(plaintext: str, key: bytes) -> str: #excryption from start to finish
-    round_keys = expand_key(key)
+TAG_LEN = 32  # HMAC-SHA256 tag length in bytes
+
+
+def derive_keys(master_key: bytes) -> tuple[bytes, bytes]:
+    """Derive separate 16-byte AES key and 32-byte HMAC key from session key K0."""
+    if len(master_key) != 16:
+        raise ValueError(f"Expected 16-byte session key, got {len(master_key)} bytes.")
+    enc_key = sha256(b"enc" + master_key)[:16]
+    mac_key = sha256(b"mac" + master_key)
+    return enc_key, mac_key
+
+
+# ---------- Authenticated AES-128-CBC (Encrypt-then-MAC) ----------
+
+def encrypt_message(plaintext: str, key: bytes) -> str:
+    """Encrypt-then-MAC: IV (16 B) || Ciphertext (N * 16 B) || HMAC-SHA256 Tag (32 B)."""
+    enc_key, mac_key = derive_keys(key)
+    round_keys = expand_key(enc_key)
     raw_bytes = text_to_bytes(plaintext)
     padded_data = pad_pkcs7(raw_bytes)
 
-    #Generate a random Initial Vector
     iv = os.urandom(16)
     prev_block = iv
     ciphertext_blocks = []
@@ -259,21 +275,32 @@ def encrypt_message(plaintext: str, key: bytes) -> str: #excryption from start t
         ciphertext_blocks.append(encrypted_block)
         prev_block = encrypted_block
 
-    #append the IV to the beginning of the ciphertext for decryption (CBC)
-    full_payload = iv + b"".join(ciphertext_blocks)
-    return bytes_to_hex(full_payload)
+    iv_and_ct = iv + b"".join(ciphertext_blocks)
+    tag = hmac_sha256(mac_key, iv_and_ct)
+    return bytes_to_hex(iv_and_ct + tag)
 
 
-def decrypt_message(cipher_hex: str, key: bytes) -> str: #decrytion from start to finish
-    round_keys = expand_key(key)
+def decrypt_message(cipher_hex: str, key: bytes) -> str:
+    """Verify HMAC-SHA256 BEFORE decrypting or unpadding."""
+    enc_key, mac_key = derive_keys(key)
     full_payload = hex_to_bytes(cipher_hex)
 
-    if len(full_payload) < 32 or len(full_payload) % 16 != 0:
+    # Minimum valid size: 16 (IV) + 16 (1 block) + 32 (HMAC tag) = 64 bytes
+    if len(full_payload) < 32 + TAG_LEN or (len(full_payload) - TAG_LEN) % 16 != 0:
         raise ValueError("Invalid ciphertext length.")
 
-    #Extract IV and encrypted blocks (CBC)
-    iv = full_payload[:16]
-    ciphertext = full_payload[16:]
+    iv_and_ct = full_payload[:-TAG_LEN]
+    received_tag = full_payload[-TAG_LEN:]
+
+    # 1. Verify integrity first
+    expected_tag = hmac_sha256(mac_key, iv_and_ct)
+    if not constant_time_equal(received_tag, expected_tag):
+        raise ValueError("HMAC verification failed: message was tampered with or key is wrong.")
+
+    # 2. Safe to decrypt and unpad
+    iv = iv_and_ct[:16]
+    ciphertext = iv_and_ct[16:]
+    round_keys = expand_key(enc_key)
 
     prev_block = iv
     decrypted_blocks = []
@@ -289,32 +316,39 @@ def decrypt_message(cipher_hex: str, key: bytes) -> str: #decrytion from start t
     return bytes_to_text(unpadded_data)
 
 
+
 if __name__ == "__main__":
-    #Run silent self-checks on math & NIST test vector    (our test)
+    # Verify AES-128 NIST vector
     nist_key = hex_to_bytes("2b7e151628aed2a6abf7158809cf4f3c")
     nist_pt = hex_to_bytes("3243f6a8885a308d313198a2e0370734")
     nist_ct = hex_to_bytes("3925841d02dc09fbdc118597196a0b32")
     assert encrypt_block(nist_pt, expand_key(nist_key)) == nist_ct
     assert decrypt_block(nist_ct, expand_key(nist_key)) == nist_pt
-    print("[OK] Core AES-128 math & NIST FIPS-197 vector passed.\n")
 
-    #Interactive test
+    # Verify SHA-256 test vectors
+    assert sha256(b"abc").hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256(b"").hex() == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    print("[OK] Core AES-128 & SHA-256 vectors passed.\n")
+
+    # Interactive test
     original_text = input("Enter a message to encrypt: ")
-
-    #Generate random session key (K0)
     k0 = generate_key()
-    print(f"\nGenerated Key K0 (hex): {bytes_to_hex(k0)}")
+    print(f"\nGenerated Key K0 (hex):  {bytes_to_hex(k0)}")
 
-    #Encrypt string to hexa
     encrypted_hex = encrypt_message(original_text, k0)
     print(f"Encrypted Payload (hex): {encrypted_hex}")
 
-    #Decrypt hexa to string
     decrypted_text = decrypt_message(encrypted_hex, k0)
     print(f"Decrypted Message:       {decrypted_text}")
 
-    #Verify match
-    if original_text == decrypted_text:
-        print("\n[SUCCESS] Decrypted output matches the original text!")
-    else:
-        print("\n[ERROR] Output did not match!")
+    assert original_text == decrypted_text
+    print("\n[SUCCESS] Decrypted output matches the original text!")
+
+    # Tamper test: flip 1 bit in the IV/ciphertext
+    tampered = bytearray(hex_to_bytes(encrypted_hex))
+    tampered[0] ^= 0x01
+    try:
+        decrypt_message(bytes_to_hex(bytes(tampered)), k0)
+        print("[ERROR] Tampered message was accepted!")
+    except ValueError as err:
+        print(f"[SUCCESS] Tampering blocked: {err}")
