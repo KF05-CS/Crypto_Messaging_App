@@ -7,20 +7,23 @@ This module owns the network endpoints and nothing else:
     POST /message   an encrypted message belonging to an established session.
     GET  /health    small reachability check used by the UI and by tests.
 
-It never talks to the CA and never touches the UI. Verifying the other side's
-certificate is the sender's job, and it happens before anything is sent.
+It never touches the UI. The sender still verifies the receiver before sending.
+The receiver also checks the sender certificate here, so a revoked instance
+cannot keep sending messages.
 """
 
 import json
 import os
 import queue
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import AES
 import rsa
 
 MAX_BODY = 200_000  # a text message, not a file upload
+MAX_TIMESTAMP_SKEW = 60  # seconds allowed between sender and receiver clocks
 
 
 def private_tuple(private_key):
@@ -72,13 +75,16 @@ def read_json(handler):
 class InstanceServer:
     """Holds the session keys and the inbox for one identity."""
 
-    def __init__(self, identity, bind_host, bind_port, private_key):
+    def __init__(self, identity, bind_host, bind_port, private_key, verify_sender=None):
         self.identity = identity
         self.bind_host = bind_host
         self.bind_port = bind_port
 
         self._private_key = private_key
+        # Same check the sender uses: fetch the certificate, verify it, reject if revoked.
+        self._verify_sender = verify_sender
         self._sessions = {}  # (other_identity, session_id) -> 16-byte AES key
+        self._last_seq = {}  # (other_identity, session_id) -> last accepted seq
         self._lock = threading.Lock()
 
         # The HTTP thread puts decrypted messages here; the UI drains it.
@@ -99,6 +105,26 @@ class InstanceServer:
     def session_key(self, other, session_id):
         with self._lock:
             return self._sessions.get((other, session_id))
+
+    def sender_error(self, sender):
+        # None means the sender certificate is fine. Otherwise a short error string.
+        if self._verify_sender is None:
+            return None
+        try:
+            self._verify_sender(self.identity, sender)
+        except Exception as err:
+            return str(err)
+        return None
+
+    def check_and_advance_seq(self, other, session_id, seq):
+        """Return True and record seq if strictly greater than the last seen seq."""
+        with self._lock:
+            key = (other, session_id)
+            last = self._last_seq.get(key, 0)
+            if seq <= last:
+                return False
+            self._last_seq[key] = seq
+            return True
 
     # ---------- lifecycle ----------
 
@@ -188,6 +214,15 @@ def _make_handler(instance):
                 send_json(self, 400, {"ok": False, "error": "session key is not 128 bits"})
                 return
 
+            if instance.session_key(sender, session_id) is not None:
+                send_json(self, 409, {"ok": False, "error": "replayed session_id"})
+                return
+
+            sender_problem = instance.sender_error(sender)
+            if sender_problem:
+                send_json(self, 403, {"ok": False, "error": sender_problem})
+                return
+
             instance.remember_session(sender, session_id, key)
             instance.session_events.put((sender, session_id, key))
             send_json(self, 200, {"ok": True, "identity": instance.identity})
@@ -235,6 +270,27 @@ def _make_handler(instance):
             text = body.get("text")
             if not isinstance(text, str):
                 send_json(self, 400, {"ok": False, "error": "message has no text"})
+                return
+
+            ts_epoch = body.get("ts_epoch")
+            if isinstance(ts_epoch, bool) or not isinstance(ts_epoch, (int, float)):
+                send_json(self, 400, {"ok": False, "error": "missing or invalid timestamp"})
+                return
+            if abs(time.time() - ts_epoch) > MAX_TIMESTAMP_SKEW:
+                send_json(self, 409, {"ok": False, "error": "stale timestamp (possible replay)"})
+                return
+
+            seq = body.get("seq")
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+                send_json(self, 400, {"ok": False, "error": "missing or invalid sequence number"})
+                return
+            sender_problem = instance.sender_error(sender)
+            if sender_problem:
+                send_json(self, 403, {"ok": False, "error": sender_problem})
+                return
+
+            if not instance.check_and_advance_seq(sender, session_id, seq):
+                send_json(self, 409, {"ok": False, "error": "replayed or out-of-order message"})
                 return
 
             instance.inbox.put({
