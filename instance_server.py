@@ -256,10 +256,11 @@ def _make_handler(instance):
                 return
 
             try:
-                plaintext = AES.decrypt_message(payload, key)
+                aad = f"{sender}|{instance.identity}|{session_id}".encode("utf-8")
+                plaintext = AES.decrypt_message(payload, key, aad=aad)
                 body = json.loads(plaintext)
             except Exception:
-                # Wrong key, tampered ciphertext, or bad padding.
+                # Wrong key, tampered ciphertext, bad AAD, or bad padding.
                 send_json(self, 422, {"ok": False, "error": "could not decrypt this message"})
                 return
 

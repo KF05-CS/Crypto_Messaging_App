@@ -257,7 +257,7 @@ def derive_keys(master_key: bytes) -> tuple[bytes, bytes]:
 
 # ---------- Authenticated AES-128-CBC (Encrypt-then-MAC) ----------
 
-def encrypt_message(plaintext: str, key: bytes) -> str:
+def encrypt_message(plaintext: str, key: bytes, aad: bytes = b"") -> str:
     """Encrypt-then-MAC: IV (16 B) || Ciphertext (N * 16 B) || HMAC-SHA256 Tag (32 B)."""
     enc_key, mac_key = derive_keys(key)
     round_keys = expand_key(enc_key)
@@ -276,11 +276,11 @@ def encrypt_message(plaintext: str, key: bytes) -> str:
         prev_block = encrypted_block
 
     iv_and_ct = iv + b"".join(ciphertext_blocks)
-    tag = hmac_sha256(mac_key, iv_and_ct)
+    tag = hmac_sha256(mac_key, aad + iv_and_ct)
     return bytes_to_hex(iv_and_ct + tag)
 
 
-def decrypt_message(cipher_hex: str, key: bytes) -> str:
+def decrypt_message(cipher_hex: str, key: bytes, aad: bytes = b"") -> str:
     """Verify HMAC-SHA256 BEFORE decrypting or unpadding."""
     enc_key, mac_key = derive_keys(key)
     full_payload = hex_to_bytes(cipher_hex)
@@ -293,7 +293,7 @@ def decrypt_message(cipher_hex: str, key: bytes) -> str:
     received_tag = full_payload[-TAG_LEN:]
 
     # 1. Verify integrity first
-    expected_tag = hmac_sha256(mac_key, iv_and_ct)
+    expected_tag = hmac_sha256(mac_key, aad + iv_and_ct)
     if not constant_time_equal(received_tag, expected_tag):
         raise ValueError("HMAC verification failed: message was tampered with or key is wrong.")
 

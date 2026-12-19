@@ -166,7 +166,8 @@ class Messenger:
                 "msg_id": os.urandom(8).hex(),
             }
             plain = json.dumps(body)
-            return seq, plain, AES.encrypt_message(plain, k)
+            aad = f"{self.identity}|{peer}|{sid}".encode("utf-8")
+            return seq, plain, AES.encrypt_message(plain, k, aad=aad)
 
         seq, plain, payload = build_and_encrypt(session_id, key)
         note("4", "AES-128-CBC encrypt  %d B -> %d B" % (len(plain.encode("utf-8")), len(payload) // 2), "OK")
