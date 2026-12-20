@@ -6,17 +6,12 @@ Scope: RSA only, per project requirements:
   e = 65537, d = modular inverse.
 - Encrypt / decrypt small payloads (sized to carry a 128-bit AES key,
   since RSA is used here only for key exchange; messages use AES).
-- Sign / verify (SHA-256), included because the CA signs certificates and
-  endpoints verify CA signatures. Only the RSA math is ours; hashing uses
-  Python's built-in hashlib, which is not one of the "core encryption"
-  algorithms the project requires us to implement.
 
 Note: this is textbook RSA for a course project. Production systems use
-padded schemes (OAEP for encryption, PSS for signatures).
+padded schemes (OAEP for encryption).
 """
 
 import secrets
-import hashlib
 
 
 # ---------- prime generation ----------
@@ -137,40 +132,3 @@ def decrypt_bytes(ciphertext, private_key):
     # the leading zero of the 2-byte length prefix was stripped in conversion
     length = raw[0]
     return raw[1:1 + length]
-
-
-# ---------- signatures (for the CA / certificate side) ----------
-
-def sign(message, private_key):
-    """RSA signature over SHA-256(message)."""
-    n, d = private_key
-    h = int.from_bytes(hashlib.sha256(message).digest(), "big")
-    return pow(h, d, n)
-
-
-def verify(message, signature, public_key):
-    """True if `signature` is a valid RSA signature of `message`."""
-    n, e = public_key
-    h = int.from_bytes(hashlib.sha256(message).digest(), "big")
-    return pow(signature, e, n) == h
-
-
-# ---------- demo ----------
-
-if __name__ == "__main__":
-    print("Generating 1024-bit keypair (two random 512-bit primes)...")
-    public_key, private_key = generate_keypair(1024)
-    n, e = public_key
-    print(f"n is {n.bit_length()} bits, e = {e}")
-    print(f"public key: {public_key}")
-
-    # RSA's only job in this project: transport a 128-bit AES key
-    aes_key = secrets.token_bytes(16)  # 128 bits
-    ciphertext = encrypt_bytes(aes_key, public_key)
-    recovered = decrypt_bytes(ciphertext, private_key)
-    assert recovered == aes_key
-    print("AES-128 key round-trip through RSA: OK")
-
-    sig = sign(aes_key, private_key)
-    assert verify(aes_key, sig, public_key)
-    print("Signature sign/verify: OK")
