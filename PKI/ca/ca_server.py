@@ -1,16 +1,3 @@
-
-# First run: create a Root CA, then an Intermediate CA signed by the Root.
-# Instance certificates are signed by the Intermediate, not by the Root.
-# Then it waits for HTTP requests:
-#   POST /enroll          first certificate for an identity
-#   POST /renew           renewal when the old certificate expired
-#   GET  /cert/<identity> retrieval of the certificate stored for that identity
-#   POST /revoke          revoke an issued certificate
-#   GET  /revoked         list of revoked certificate serial numbers
-#   GET  /intermediate    the intermediate CA certificate
-#
-# We never send the CA private key, and we refuse a request that contains one.
-
 import hashlib
 import hmac
 import json
@@ -18,7 +5,6 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# this file is in PKI/ca, rsa.py is in the project root, helpers are in PKI/shared
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SHARED = os.path.join(os.path.dirname(HERE), "shared")
@@ -28,27 +14,20 @@ sys.path.insert(0, SHARED)
 import rsa 
 import cert_utils
 
-# The CA listens on all interfaces by default, because the instances run in
-# other VMs and have to reach it over the virtual switch. Set CA_BIND_HOST to
-# 127.0.0.1 when both instances run on this same computer and you want the CA
-# closed to the network.
 HOST = os.environ.get("CA_BIND_HOST", "0.0.0.0")
 PORT = int(os.environ.get("CA_PORT", "8080"))
-CERT_DAYS = 30  # how long an instance certificate stays valid
+CERT_DAYS = 30
 
-# folders next to this script
-KEY_FILE = os.path.join(HERE, "private", "ca_key.pem")  # root secret, stays here
-CERT_FILE = os.path.join(HERE, "certs", "ca_cert.pem")  # root cert, copy this to each instance
-INT_KEY_FILE = os.path.join(HERE, "private", "intermediate_key.pem")  # intermediate secret
-INT_CERT_FILE = os.path.join(HERE, "certs", "intermediate_cert.pem")  # public intermediate cert
+KEY_FILE = os.path.join(HERE, "private", "ca_key.pem")
+CERT_FILE = os.path.join(HERE, "certs", "ca_cert.pem")
+INT_KEY_FILE = os.path.join(HERE, "private", "intermediate_key.pem")
+INT_CERT_FILE = os.path.join(HERE, "certs", "intermediate_cert.pem")
 ISSUED_DIR = os.path.join(HERE, "issued")
 ALLOW_FILE = os.path.join(HERE, "allowed_identities.json")
 REVOKED_FILE = os.path.join(HERE, "revoked.json")
 LOG_FILE = os.path.join(HERE, "issuance_log.json")
-# used when we do not set CA_KEY_PASSPHRASE
 DEFAULT_PASSPHRASE = "demo-ca-pass"
 
-# filled in main() before the server starts
 CA_KEY = None
 CA_CERT = None
 INT_KEY = None
@@ -57,12 +36,10 @@ ALLOW = None
 
 
 def issued_file(identity):
-    # one PEM file per instance, for example issued/instance_a.pem
     return os.path.join(ISSUED_DIR, identity + ".pem")
 
 
 def load_revoked():
-    # Serial numbers of certificates the CA has revoked. Missing file = none revoked.
     if not os.path.exists(REVOKED_FILE):
         return []
     with open(REVOKED_FILE, "r", encoding="utf-8") as f:
@@ -89,7 +66,6 @@ def key_is_encrypted(path):
 
 
 def load_ca_key(path):
-    # old files were plain PEM. encrypt them the first time we load them.
     password = ca_passphrase()
     try:
         if key_is_encrypted(path):
@@ -114,7 +90,6 @@ def hash_token(token):
 
 
 def token_matches(given, stored):
-    # compare the hash, not the token text. compare_digest avoids a timing leak.
     if not isinstance(given, str) or not isinstance(stored, str):
         return False
     digest = hash_token(given)
@@ -124,8 +99,6 @@ def token_matches(given, stored):
 
 
 def load_allow_list():
-    # Which identities are authorized to request a certificate.
-    # The file stores SHA-256(token), not the token itself.
     if not os.path.exists(ALLOW_FILE):
         print("missing", ALLOW_FILE)
         sys.exit(1)
@@ -170,31 +143,27 @@ def append_log(action, identity, serial):
 
 
 def create_or_load_root():
-    # If we already created the root, just load it.
     if os.path.exists(KEY_FILE) and os.path.exists(CERT_FILE):
         print("loading existing root CA key and certificate")
         key = load_ca_key(KEY_FILE)
         cert = cert_utils.load_cert(CERT_FILE)
         return key, cert
 
-    # Otherwise ask rsa.py for a new key pair. This can take a few seconds.
     print("no root CA key yet, calling rsa.generate_keypair()")
     public_tuple, private_tuple = rsa.generate_keypair()
     key = cert_utils.rsa_tuple_to_key(public_tuple, private_tuple)
 
-    # Self-signed root certificate. Instances must already have a copy of this file.
     cert = cert_utils.create_root_certificate(key)
 
     os.makedirs(os.path.dirname(KEY_FILE), exist_ok=True)
     os.makedirs(os.path.dirname(CERT_FILE), exist_ok=True)
-    save_ca_key(key, KEY_FILE)  # encrypted, never sent over HTTP
+    save_ca_key(key, KEY_FILE)
     cert_utils.save_cert(cert, CERT_FILE)
     print("saved root CA certificate at", CERT_FILE)
     return key, cert
 
 
 def create_or_load_intermediate(root_key, root_cert):
-    # The root signs the intermediate once. After that, the intermediate signs instances.
     if os.path.exists(INT_KEY_FILE) and os.path.exists(INT_CERT_FILE):
         print("loading existing intermediate CA key and certificate")
         key = load_ca_key(INT_KEY_FILE)
@@ -215,7 +184,6 @@ def create_or_load_intermediate(root_key, root_cert):
 
 
 def send_json(handler, code, data):
-    # Every answer is JSON. On success it includes the certificate text, never a private key.
     raw = json.dumps(data).encode("utf-8")
     handler.send_response(code)
     handler.send_header("Content-Type", "application/json")
@@ -225,7 +193,6 @@ def send_json(handler, code, data):
 
 
 def cert_answer(cert):
-    # Small JSON the instance can print and also store.
     return {
         "ok": True,
         "identity": cert_utils.read_identity(cert.subject),
@@ -238,13 +205,10 @@ def cert_answer(cert):
 
 
 class Handler(BaseHTTPRequestHandler):
-    # http.server needs a class. do_GET and do_POST are the two request types.
-
     def log_message(self, fmt, *args):
         print("[CA]", fmt % args)
 
     def do_GET(self):
-        # example: GET /cert/instance_b
         path = self.path.split("?", 1)[0]
         if path == "/revoked":
             send_json(self, 200, {"ok": True, "revoked": load_revoked()})
@@ -268,7 +232,6 @@ class Handler(BaseHTTPRequestHandler):
 
         path_on_disk = issued_file(identity)
         if not os.path.exists(path_on_disk):
-            # missing certificate
             send_json(self, 404, {"ok": False, "error": "no certificate for this identity"})
             return
 
@@ -278,7 +241,6 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, 500, {"ok": False, "error": "could not read the stored certificate"})
             return
 
-        # We still return an expired certificate. The other instance checks the date itself.
         send_json(self, 200, cert_answer(cert))
 
     def do_POST(self):
@@ -295,7 +257,6 @@ class Handler(BaseHTTPRequestHandler):
         send_json(self, 404, {"ok": False, "error": "unknown path"})
 
     def revoke(self):
-        # body is identity + token. we save the current certificate serial.
         length_text = self.headers.get("Content-Length", "0")
         try:
             length = int(length_text)
@@ -367,7 +328,6 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def issue(self, renew):
-        # ---- read the body ----
         length_text = self.headers.get("Content-Length", "0")
         try:
             length = int(length_text)
@@ -380,7 +340,6 @@ class Handler(BaseHTTPRequestHandler):
 
         raw = self.rfile.read(length)
 
-        # A private key PEM contains this text. Enrollment must send a CSR, not a key.
         if b"PRIVATE KEY" in raw:
             send_json(self, 400, {"ok": False, "error": "do not send a private key"})
             return
@@ -394,7 +353,6 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, 400, {"ok": False, "error": "json body must be an object"})
             return
 
-        # The request is three fields: who they claim to be, their token, and the CSR.
         if "identity" not in data or "token" not in data or "csr_pem" not in data:
             send_json(self, 400, {"ok": False, "error": "need identity, token, and csr_pem"})
             return
@@ -407,7 +365,6 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, 400, {"ok": False, "error": "bad identity"})
             return
 
-        # ---- is this identity authorized? ----
         if identity not in ALLOW:
             send_json(self, 403, {"ok": False, "error": "this identity is not allowed"})
             return
@@ -419,7 +376,6 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, 400, {"ok": False, "error": "csr_pem is not a certificate request"})
             return
 
-        # enrollment is only the first certificate. renewal needs one already on file.
         already = os.path.exists(issued_file(identity))
         if renew and not already:
             send_json(self, 404, {"ok": False, "error": "not enrolled yet, use /enroll"})
@@ -428,18 +384,15 @@ class Handler(BaseHTTPRequestHandler):
             send_json(self, 409, {"ok": False, "error": "already enrolled, use /renew"})
             return
 
-        # ---- sign and issue ----
         try:
             cert = cert_utils.sign_csr(csr_pem, INT_KEY, INT_CERT, CERT_DAYS, identity)
         except ValueError as err:
-            # bad CSR, bad signature, or the identity inside the CSR does not match
             send_json(self, 400, {"ok": False, "error": str(err)})
             return
 
         os.makedirs(ISSUED_DIR, exist_ok=True)
         cert_utils.save_cert(cert, issued_file(identity))
         if renew:
-            # new cert, new serial, so take this identity off the revoked list
             kept = []
             for entry in load_revoked():
                 if isinstance(entry, dict) and entry.get("identity") == identity:

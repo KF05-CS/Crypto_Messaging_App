@@ -46,7 +46,6 @@ RCON = (
 
 
 def galois_multiplication(a: int, b: int) -> int:
-    """Multiplying 2 bytes in GF(2^8) mod 11B"""
     p = 0
     for _ in range(8):
         if b & 1:
@@ -58,10 +57,8 @@ def galois_multiplication(a: int, b: int) -> int:
         b >>= 1
     return p
 
-#Key Generation and Expansion
-
 def generate_key() -> bytes:
-    return os.urandom(16) #random function from OS 
+    return os.urandom(16)
 
 def rotate_word(word: list[int]) -> list[int]:
     return word[1:] + word[:1]
@@ -72,17 +69,15 @@ def sub_word(word: list[int]) -> list[int]:
 
 
 def xor_words(w1: list[int], w2: list[int]) -> list[int]:
-    return [a ^ b for a, b in zip(w1, w2)] #zip pairs up matching elements from two byte lists so it can XOR bytes into a new list.
+    return [a ^ b for a, b in zip(w1, w2)]
 
 
 def expand_key(key: bytes) -> list[list[list[int]]]:
     if len(key) != 16:
         raise ValueError(f"AES-128 requires a 16-byte key, got {len(key)} bytes.")
 
-    #Load the initial 4 words from the key
     words = [list(key[i:i + 4]) for i in range(0, 16, 4)]
 
-    #Expand to 44 words total
     for i in range(4, 44):
         temp = words[i - 1]
         if i % 4 == 0:
@@ -90,36 +85,31 @@ def expand_key(key: bytes) -> list[list[list[int]]]:
             temp[0] ^= RCON[(i // 4) - 1]
         words.append(xor_words(words[i - 4], temp))
 
-    #Group into 11 round keys, each with 4 cols
     round_keys = [words[i:i + 4] for i in range(0, 44, 4)]
     return round_keys
 
 
-
-#String to/from Bytes to/from Hexa Helper functions
 def text_to_bytes(text: str) -> bytes:
-    return text.encode("utf-8") #encodes string into bytes using UTF-8
+    return text.encode("utf-8")
 
 
 def bytes_to_text(data: bytes) -> str:
-    return data.decode("utf-8") #decodes bytes back to string using UTF-8
+    return data.decode("utf-8")
 
 
 def bytes_to_hex(data: bytes) -> str:
-    return data.hex() #transforms bytes into a hexadecimal strings
+    return data.hex()
 
 
 def hex_to_bytes(hex_str: str) -> bytes:
-    return bytes.fromhex(hex_str) #transforms hexadecimal string back into bytes
+    return bytes.fromhex(hex_str)
 
 def bytes_to_state(block: bytes) -> list[list[int]]:
-    return [list(block[i:i + 4]) for i in range(0, 16, 4)] #groups the bytes into a 4x4 matrix
+    return [list(block[i:i + 4]) for i in range(0, 16, 4)]
 
 
 def state_to_bytes(state: list[list[int]]) -> bytes:
-    return bytes(b for col in state for b in col) #flattens the 4x4 matrix into 16 bytes to return as a single object
-
-#####################################################
+    return bytes(b for col in state for b in col)
 
 def add_round_key(state: list[list[int]], round_key: list[list[int]]) -> list[list[int]]:
     return [
@@ -174,25 +164,20 @@ def inverse_mix_columns(state: list[list[int]]) -> list[list[int]]:
     return new_state
 
 
-#Block Encryption & Decryption
-
 def encrypt_block(block: bytes, round_keys: list[list[list[int]]]) -> bytes:
     if len(block) != 16:
         raise ValueError(f"Block must be exactly 16 bytes, got {len(block)} bytes.")
 
     state = bytes_to_state(block)
 
-    #Initial round
     state = add_round_key(state, round_keys[0])
 
-    #Rounds 1 - 9
     for r in range(1, 10):
         state = sub_bytes(state)
         state = shift_rows(state)
         state = mix_columns(state)
         state = add_round_key(state, round_keys[r])
 
-    #Final round (no MixColumns)
     state = sub_bytes(state)
     state = shift_rows(state)
     state = add_round_key(state, round_keys[10])
@@ -206,32 +191,28 @@ def decrypt_block(block: bytes, round_keys: list[list[list[int]]]) -> bytes:
 
     state = bytes_to_state(block)
 
-    #Initial round (round 10 reverse)
     state = add_round_key(state, round_keys[10])
 
-    #Rounds 9 - 1
     for r in range(9, 0, -1):
         state = inverse_shift_rows(state)
         state = inverse_sub_bytes(state)
         state = add_round_key(state, round_keys[r])
         state = inverse_mix_columns(state)
 
-    #Round 10 (reverse of initial round)
     state = inverse_shift_rows(state)
     state = inverse_sub_bytes(state)
     state = add_round_key(state, round_keys[0])
 
     return state_to_bytes(state)
 
-#PKCS#7 Padding & CBC Mode
 
 def xor_bytes(b1: bytes, b2: bytes) -> bytes:
-    return bytes(a ^ b for a, b in zip(b1, b2)) #xor sequences of equal length and return the result as sequence
+    return bytes(a ^ b for a, b in zip(b1, b2))
 
 
 def pad_pkcs7(data: bytes) -> bytes:
     pad_len = 16 - (len(data) % 16)
-    return data + bytes([pad_len] * pad_len) #padding bytes added to end to make it a multiple of 16 bytes
+    return data + bytes([pad_len] * pad_len)
 
 
 def unpad_pkcs7(data: bytes) -> bytes:
@@ -240,14 +221,13 @@ def unpad_pkcs7(data: bytes) -> bytes:
     pad_len = data[-1]
     if pad_len < 1 or pad_len > 16 or data[-pad_len:] != bytes([pad_len] * pad_len):
         raise ValueError("Invalid PKCS#7 padding (corrupted ciphertext or wrong key).") 
-    return data[:-pad_len] #validate and strip padding
+    return data[:-pad_len]
 
 
-TAG_LEN = 32  # HMAC-SHA256 tag length in bytes
+TAG_LEN = 32
 
 
 def derive_keys(master_key: bytes) -> tuple[bytes, bytes]:
-    """Derive separate 16-byte AES key and 32-byte HMAC key from session key K0."""
     if len(master_key) != 16:
         raise ValueError(f"Expected 16-byte session key, got {len(master_key)} bytes.")
     enc_key = sha256(b"enc" + master_key)[:16]
@@ -255,10 +235,7 @@ def derive_keys(master_key: bytes) -> tuple[bytes, bytes]:
     return enc_key, mac_key
 
 
-# ---------- Authenticated AES-128-CBC (Encrypt-then-MAC) ----------
-
 def encrypt_message(plaintext: str, key: bytes, aad: bytes = b"") -> str:
-    """Encrypt-then-MAC: IV (16 B) || Ciphertext (N * 16 B) || HMAC-SHA256 Tag (32 B)."""
     enc_key, mac_key = derive_keys(key)
     round_keys = expand_key(enc_key)
     raw_bytes = text_to_bytes(plaintext)
@@ -281,23 +258,19 @@ def encrypt_message(plaintext: str, key: bytes, aad: bytes = b"") -> str:
 
 
 def decrypt_message(cipher_hex: str, key: bytes, aad: bytes = b"") -> str:
-    """Verify HMAC-SHA256 BEFORE decrypting or unpadding."""
     enc_key, mac_key = derive_keys(key)
     full_payload = hex_to_bytes(cipher_hex)
 
-    # Minimum valid size: 16 (IV) + 16 (1 block) + 32 (HMAC tag) = 64 bytes
     if len(full_payload) < 32 + TAG_LEN or (len(full_payload) - TAG_LEN) % 16 != 0:
         raise ValueError("Invalid ciphertext length.")
 
     iv_and_ct = full_payload[:-TAG_LEN]
     received_tag = full_payload[-TAG_LEN:]
 
-    # 1. Verify integrity first
     expected_tag = hmac_sha256(mac_key, aad + iv_and_ct)
     if not constant_time_equal(received_tag, expected_tag):
         raise ValueError("HMAC verification failed: message was tampered with or key is wrong.")
 
-    # 2. Safe to decrypt and unpad
     iv = iv_and_ct[:16]
     ciphertext = iv_and_ct[16:]
     round_keys = expand_key(enc_key)
@@ -318,19 +291,16 @@ def decrypt_message(cipher_hex: str, key: bytes, aad: bytes = b"") -> str:
 
 
 if __name__ == "__main__":
-    # Verify AES-128 NIST vector
     nist_key = hex_to_bytes("2b7e151628aed2a6abf7158809cf4f3c")
     nist_pt = hex_to_bytes("3243f6a8885a308d313198a2e0370734")
     nist_ct = hex_to_bytes("3925841d02dc09fbdc118597196a0b32")
     assert encrypt_block(nist_pt, expand_key(nist_key)) == nist_ct
     assert decrypt_block(nist_ct, expand_key(nist_key)) == nist_pt
 
-    # Verify SHA-256 test vectors
     assert sha256(b"abc").hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     assert sha256(b"").hex() == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     print("[OK] Core AES-128 & SHA-256 vectors passed.\n")
 
-    # Interactive test
     original_text = input("Enter a message to encrypt: ")
     k0 = generate_key()
     print(f"\nGenerated Key K0 (hex):  {bytes_to_hex(k0)}")
@@ -344,7 +314,6 @@ if __name__ == "__main__":
     assert original_text == decrypted_text
     print("\n[SUCCESS] Decrypted output matches the original text!")
 
-    # Tamper test: flip 1 bit in the IV/ciphertext
     tampered = bytearray(hex_to_bytes(encrypted_hex))
     tampered[0] ^= 0x01
     try:

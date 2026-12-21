@@ -1,17 +1,3 @@
-"""The HTTP side of one messaging instance.
-
-This module owns the network endpoints and nothing else:
-
-    POST /session   another instance hands us an AES-128 session key, wrapped
-                    with our RSA public key. We unwrap it with our private key.
-    POST /message   an encrypted message belonging to an established session.
-    GET  /health    small reachability check used by the UI and by tests.
-
-It never touches the UI. The sender still verifies the receiver before sending.
-The receiver also checks the sender certificate here, so a revoked instance
-cannot keep sending messages.
-"""
-
 import json
 import os
 import queue
@@ -22,18 +8,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import AES
 import rsa
 
-MAX_BODY = 200_000  # a text message, not a file upload
-MAX_TIMESTAMP_SKEW = 60  # seconds allowed between sender and receiver clocks
+MAX_BODY = 200_000
+MAX_TIMESTAMP_SKEW = 60
 
 
 def private_tuple(private_key):
-    """Return (n, d) from a cryptography RSA private key, for our own rsa.py."""
     numbers = private_key.private_numbers()
     return (numbers.public_numbers.n, numbers.d)
 
 
 def is_hex(text):
-    """True for a non-empty hex string with an even number of digits."""
     if not isinstance(text, str) or not text or len(text) % 2:
         return False
     try:
@@ -44,7 +28,6 @@ def is_hex(text):
 
 
 def send_json(handler, code, data):
-    # Every answer is JSON, on success and on failure.
     raw = json.dumps(data).encode("utf-8")
     handler.send_response(code)
     handler.send_header("Content-Type", "application/json")
@@ -54,7 +37,6 @@ def send_json(handler, code, data):
 
 
 def read_json(handler):
-    """Return (data, error). The error is a short string for the 400 answer."""
     try:
         length = int(handler.headers.get("Content-Length", "0"))
     except ValueError:
@@ -73,30 +55,22 @@ def read_json(handler):
 
 
 class InstanceServer:
-    """Holds the session keys and the inbox for one identity."""
-
     def __init__(self, identity, bind_host, bind_port, private_key, verify_sender=None):
         self.identity = identity
         self.bind_host = bind_host
         self.bind_port = bind_port
 
         self._private_key = private_key
-        # Same check the sender uses: fetch the certificate, verify it, reject if revoked.
         self._verify_sender = verify_sender
-        self._sessions = {}  # (other_identity, session_id) -> 16-byte AES key
-        self._last_seq = {}  # (other_identity, session_id) -> last accepted seq
+        self._sessions = {}
+        self._last_seq = {}
         self._lock = threading.Lock()
 
-        # The HTTP thread puts decrypted messages here; the UI drains it.
         self.inbox = queue.Queue()
-        # The HTTP thread announces newly unwrapped session keys here, so the
-        # UI can reply without running a handshake of its own.
         self.session_events = queue.Queue()
 
         self._httpd = None
         self._thread = None
-
-    # ---------- session table ----------
 
     def remember_session(self, other, session_id, key):
         with self._lock:
@@ -107,7 +81,6 @@ class InstanceServer:
             return self._sessions.get((other, session_id))
 
     def sender_error(self, sender):
-        # None means the sender certificate is fine. Otherwise a short error string.
         if self._verify_sender is None:
             return None
         try:
@@ -117,7 +90,6 @@ class InstanceServer:
         return None
 
     def check_and_advance_seq(self, other, session_id, seq):
-        """Return True and record seq if strictly greater than the last seen seq."""
         with self._lock:
             key = (other, session_id)
             last = self._last_seq.get(key, 0)
@@ -125,8 +97,6 @@ class InstanceServer:
                 return False
             self._last_seq[key] = seq
             return True
-
-    # ---------- lifecycle ----------
 
     def start(self):
         handler = _make_handler(self)
@@ -142,22 +112,17 @@ class InstanceServer:
 
     @property
     def port(self):
-        # Real port, useful when the config asks for port 0 in a test.
         if self._httpd is None:
             return self.bind_port
         return self._httpd.server_address[1]
 
 
 def _make_handler(instance):
-    """Build a handler class that is closed over one InstanceServer."""
-
     class Handler(BaseHTTPRequestHandler):
         server_version = "CryptoMessenger/1.0"
 
         def log_message(self, fmt, *args):
             print("[%s]" % instance.identity, fmt % args)
-
-        # ---------- GET ----------
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
@@ -165,8 +130,6 @@ def _make_handler(instance):
                 send_json(self, 200, {"ok": True, "identity": instance.identity})
                 return
             send_json(self, 404, {"ok": False, "error": "unknown path"})
-
-        # ---------- POST ----------
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]
@@ -178,11 +141,8 @@ def _make_handler(instance):
                 else:
                     send_json(self, 404, {"ok": False, "error": "unknown path"})
             except Exception as err:
-                # Never drop the connection without an answer.
                 print("[%s] request failed:" % instance.identity, err)
                 send_json(self, 500, {"ok": False, "error": "internal error"})
-
-        # ---------- POST /session ----------
 
         def on_session(self):
             data, err = read_json(self)
@@ -227,8 +187,6 @@ def _make_handler(instance):
             instance.session_events.put((sender, session_id, key))
             send_json(self, 200, {"ok": True, "identity": instance.identity})
 
-        # ---------- POST /message ----------
-
         def on_message(self):
             data, err = read_json(self)
             if err:
@@ -251,7 +209,6 @@ def _make_handler(instance):
 
             key = instance.session_key(sender, session_id)
             if key is None:
-                # No key for this session: the sender has to hand one over first.
                 send_json(self, 404, {"ok": False, "error": "no session with this id, send /session first"})
                 return
 
@@ -260,7 +217,6 @@ def _make_handler(instance):
                 plaintext = AES.decrypt_message(payload, key, aad=aad)
                 body = json.loads(plaintext)
             except Exception:
-                # Wrong key, tampered ciphertext, bad AAD, or bad padding.
                 send_json(self, 422, {"ok": False, "error": "could not decrypt this message"})
                 return
 

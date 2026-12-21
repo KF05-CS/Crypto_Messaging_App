@@ -1,12 +1,10 @@
 MASK32 = 0xFFFFFFFF
 
-# Initial hash values (first 32 bits of fractional parts of square roots of first 8 primes)
 _H0 = (
     0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
     0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
 )
 
-# Round constants (first 32 bits of fractional parts of cube roots of first 64 primes)
 _K = (
     0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
     0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
@@ -20,36 +18,29 @@ _K = (
 
 
 def _rotr(x: int, n: int) -> int:
-    """Right-rotate a 32-bit integer by n bits."""
     return ((x >> n) | (x << (32 - n))) & MASK32
 
 
 def sha256(data: bytes) -> bytes:
-    """Pure-Python SHA-256 returning a 32-byte digest."""
     bit_len = len(data) * 8
 
-    # 1. Padding: append 0x80, then zero bytes until length ≡ 56 (mod 64), then 64-bit big-endian bit length
     padded = bytearray(data)
     padded.append(0x80)
     while len(padded) % 64 != 56:
         padded.append(0x00)
     padded.extend(bit_len.to_bytes(8, "big"))
 
-    # 2. Initialize hash state
     h0, h1, h2, h3, h4, h5, h6, h7 = _H0
 
-    # 3. Process each 512-bit (64-byte) chunk
     for offset in range(0, len(padded), 64):
         chunk = padded[offset:offset + 64]
 
-        # Message schedule: 16 words from chunk, expand to 64 words
         w = [int.from_bytes(chunk[i:i + 4], "big") for i in range(0, 64, 4)]
         for i in range(16, 64):
             s0 = _rotr(w[i - 15], 7) ^ _rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)
             s1 = _rotr(w[i - 2], 17) ^ _rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)
             w.append((w[i - 16] + s0 + w[i - 7] + s1) & MASK32)
 
-        # Compression loop
         a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
         for i in range(64):
             S1 = _rotr(e, 6) ^ _rotr(e, 11) ^ _rotr(e, 25)
@@ -82,7 +73,6 @@ def sha256(data: bytes) -> bytes:
 
 
 def hmac_sha256(key: bytes, message: bytes) -> bytes:
-    """Pure-Python HMAC-SHA256 (RFC 2104) returning a 32-byte tag."""
     block_size = 64
     if len(key) > block_size:
         key = sha256(key)
@@ -95,7 +85,6 @@ def hmac_sha256(key: bytes, message: bytes) -> bytes:
 
 
 def constant_time_equal(a: bytes, b: bytes) -> bool:
-    """Constant-time byte comparison to avoid timing side-channels."""
     if len(a) != len(b):
         return False
     diff = 0

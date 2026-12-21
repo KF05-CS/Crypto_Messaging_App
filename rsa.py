@@ -1,29 +1,12 @@
-"""
-RSA implementation from scratch (no external crypto libraries).
-
-Scope: RSA only, per project requirements:
-- Random 1024-bit key generation: two random 512-bit primes (Miller-Rabin),
-  e = 65537, d = modular inverse.
-- Encrypt / decrypt small payloads (sized to carry a 128-bit AES key,
-  since RSA is used here only for key exchange; messages use AES).
-
-Note: this is textbook RSA for a course project. Production systems use
-padded schemes (OAEP for encryption).
-"""
-
 import secrets
 
 
-# ---------- prime generation ----------
-
 def is_prime(n, rounds=40):
-    """Miller-Rabin primality test. True means 'probably prime'."""
     if n < 2:
         return False
     for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
         if n % p == 0:
             return n == p
-    # write n - 1 as 2^r * d with d odd
     r, d = 0, n - 1
     while d % 2 == 0:
         r += 1
@@ -43,17 +26,13 @@ def is_prime(n, rounds=40):
 
 
 def generate_prime(bits):
-    """Random prime of exactly `bits` bits (top and bottom bits set)."""
     while True:
         candidate = secrets.randbits(bits) | (1 << (bits - 1)) | 1
         if is_prime(candidate):
             return candidate
 
 
-# ---------- key generation ----------
-
 def _mod_inverse(a, m):
-    """Extended Euclidean algorithm: x such that a*x = 1 (mod m)."""
     old_r, r = a, m
     old_s, s = 1, 0
     while r:
@@ -64,23 +43,16 @@ def _mod_inverse(a, m):
 
 
 def generate_keypair(bits=1024):
-    """
-    Generate an RSA keypair. p and q are random, distinct, each half the
-    key size (512 bits each for a 1024-bit key). Returns:
-        (n, e)  public key  -> share via the certificate
-        (n, d)  private key -> never leaves this instance
-    """
     half = bits // 2
     while True:
         p = generate_prime(half)
         q = generate_prime(half)
         if p == q:
             continue
-        # p and q must not be too close (Fermat factoring risk)
         if abs(p - q) < (1 << (half - 8)):
             continue
         n = p * q
-        if n.bit_length() != bits:  # keep the modulus exactly `bits` bits
+        if n.bit_length() != bits:
             continue
         phi = (p - 1) * (q - 1)
         e = 65537
@@ -90,10 +62,7 @@ def generate_keypair(bits=1024):
         return (n, e), (n, d)
 
 
-# ---------- encryption / decryption ----------
-
 def encrypt_int(m, public_key):
-    """c = m^e mod n. Requires 0 <= m < n."""
     n, e = public_key
     if not 0 <= m < n:
         raise ValueError("message integer out of range for this modulus")
@@ -101,17 +70,11 @@ def encrypt_int(m, public_key):
 
 
 def decrypt_int(c, private_key):
-    """m = c^d mod n."""
     n, d = private_key
     return pow(c, d, n)
 
 
 def encrypt_bytes(data, public_key):
-    """
-    Encrypt a small byte string (e.g. a 16-byte AES-128 key).
-    Layout before encryption: 2-byte big-endian length + data, so the
-    original length is recoverable after decryption.
-    """
     n, _ = public_key
     max_len = (n.bit_length() - 8) // 8 - 2
     if len(data) > max_len:
@@ -122,13 +85,11 @@ def encrypt_bytes(data, public_key):
 
 
 def decrypt_bytes(ciphertext, private_key):
-    """Inverse of encrypt_bytes."""
     n, _ = private_key
     m = decrypt_int(int.from_bytes(ciphertext, "big"), private_key)
     raw = m.to_bytes(max((m.bit_length() + 7) // 8, 2), "big")
     length = int.from_bytes(raw[:2], "big")
     if len(raw) - 2 == length:
         return raw[2:]
-    # the leading zero of the 2-byte length prefix was stripped in conversion
     length = raw[0]
     return raw[1:1 + length]

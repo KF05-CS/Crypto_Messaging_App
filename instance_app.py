@@ -1,13 +1,3 @@
-"""Desktop app for one messaging instance.
-
-    python instance_app.py instance_a
-    python instance_app.py instance_b
-
-The window is the same on both machines; only the identity in the header and
-the config file differ. All crypto work happens in messenger.py and
-instance_server.py -- this file is layout, wiring, and display.
-"""
-
 import json
 import os
 import queue
@@ -28,7 +18,6 @@ import client_cert_manager
 import instance_server
 import messenger
 
-# ---------- palette ----------
 PANEL = "#f6f8fa"
 TEXT = "#1f2328"
 MUTED = "#656d76"
@@ -38,7 +27,6 @@ WHITE = "#ffffff"
 
 
 def resolve(path):
-    """Config paths are relative to the project root."""
     if os.path.isabs(path):
         return path
     return os.path.join(HERE, path)
@@ -56,14 +44,12 @@ def load_config(identity):
 
 
 def bootstrap(config):
-    """Trust the CA, make the key pair, enroll or renew. Existing helpers do this."""
     source = resolve(config.get("ca_cert_source", "PKI/ca/certs/ca_cert.pem"))
     client_cert_manager.configure(config.get("ca_url"), source)
     client_cert_manager.setup(config["identity"], config["token"])
 
 
 def stamp(iso_text):
-    """'2026-12-07T18:02:07' -> '18:02' (fall back to now)."""
     if isinstance(iso_text, str) and "T" in iso_text:
         part = iso_text.split("T", 1)[1]
         if len(part) >= 5:
@@ -81,12 +67,12 @@ class App(tk.Tk):
         self.certificate = certificate
         self.peers = dict(config.get("peers") or {})
 
-        self.events = queue.Queue()   # worker threads -> UI thread
-        self.history = {}             # peer -> list of {kind, text, ts}
-        self.unread = {}              # peer -> count
-        self.verified = set()         # peers whose certificate we checked
+        self.events = queue.Queue()
+        self.history = {}
+        self.unread = {}
+        self.verified = set()
         self.current_peer = None
-        self.trace_rows = {}          # step number -> treeview iid
+        self.trace_rows = {}
         self.sending = False
 
         self.messenger = messenger.Messenger(
@@ -107,13 +93,10 @@ class App(tk.Tk):
         self.msg.focus_set()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
-    # ---------- layout ----------
-
     def _build(self):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
 
-        # header
         header = tk.Frame(self, bg=PANEL)
         header.grid(row=0, column=0, sticky="ew")
         tk.Label(header, text="Crypto Messenger", bg=PANEL, fg=TEXT,
@@ -126,13 +109,11 @@ class App(tk.Tk):
         tk.Label(header, text=self.identity, bg=PANEL, fg=TEXT,
                  font=("Segoe UI", 10, "bold")).pack(side="right")
 
-        # banner (hidden until something goes wrong)
         self.banner = tk.Label(self, text="", bg=RED, fg=WHITE, anchor="w",
                                padx=12, pady=6, font=("Segoe UI", 9))
         self.banner.grid(row=1, column=0, sticky="ew")
         self.banner.grid_remove()
 
-        # body: contacts | transcript
         body = tk.Frame(self, bg=WHITE)
         body.grid(row=2, column=0, sticky="nsew")
         body.columnconfigure(0, minsize=232, weight=0)
@@ -175,7 +156,6 @@ class App(tk.Tk):
         self.transcript.tag_configure("sys", foreground=MUTED, font=("Segoe UI", 9))
         self.transcript.tag_configure("err", foreground=RED)
 
-        # composer
         composer = tk.Frame(self, bg=PANEL)
         composer.grid(row=3, column=0, sticky="ew")
         composer.columnconfigure(2, weight=1)
@@ -198,7 +178,6 @@ class App(tk.Tk):
         self.msg.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10))
         self.msg.bind("<Return>", self.on_return)
 
-        # trace + wire data
         trace_frame = ttk.LabelFrame(self, text="Crypto trace & wire data", padding=8)
         trace_frame.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 12))
         trace_frame.columnconfigure(0, weight=1)
@@ -223,8 +202,6 @@ class App(tk.Tk):
         entry.pack(side="left", fill="x", expand=True, padx=8)
         ttk.Button(hex_row, text="Copy", width=8,
                    command=self.copy_hex).pack(side="left")
-
-    # ---------- contacts ----------
 
     def populate_contacts(self):
         for peer in self.peers:
@@ -266,8 +243,6 @@ class App(tk.Tk):
         self.refresh_contacts()
         self._render()
 
-    # ---------- transcript ----------
-
     def add_history(self, peer, kind, text, ts):
         self.history.setdefault(peer, []).append({"kind": kind, "text": text, "ts": ts})
 
@@ -295,8 +270,6 @@ class App(tk.Tk):
         self.transcript.configure(state="disabled")
         self.transcript.see("end")
 
-    # ---------- header badges ----------
-
     def set_certificate_status(self):
         try:
             current = cert_utils.cert_is_current(self.certificate)
@@ -317,10 +290,8 @@ class App(tk.Tk):
 
         threading.Thread(target=work, daemon=True).start()
 
-    # ---------- sending ----------
-
     def on_return(self, event):
-        if event.state & 0x0001:  # Shift held: newline
+        if event.state & 0x0001:
             return None
         self.on_send()
         return "break"
@@ -360,8 +331,6 @@ class App(tk.Tk):
         finally:
             self.events.put(("idle",))
 
-    # ---------- trace ----------
-
     def clear_trace(self):
         for item in self.trace.get_children():
             self.trace.delete(item)
@@ -374,8 +343,6 @@ class App(tk.Tk):
             item = self.trace.insert("", "end", values=(number, detail, result))
             self.trace_rows[number] = item
 
-    # ---------- banner ----------
-
     def flash(self, message):
         self.banner.configure(text=message)
         self.banner.grid()
@@ -384,8 +351,6 @@ class App(tk.Tk):
     def hide_banner(self):
         self.banner.grid_remove()
 
-    # ---------- clipboard ----------
-
     def copy_hex(self):
         value = self.hex_var.get()
         if not value:
@@ -393,8 +358,6 @@ class App(tk.Tk):
         self.clipboard_clear()
         self.clipboard_append(value)
         self.flash("Ciphertext copied. Paste it into Wireshark's Find box.")
-
-    # ---------- pump ----------
 
     def _pump(self):
         self.messenger.sync_sessions()
@@ -438,8 +401,6 @@ class App(tk.Tk):
                     self.ca_badge.configure(text="CA \u25cf unreachable", fg=RED)
 
         self.after(120, self._pump)
-
-    # ---------- close ----------
 
     def on_close(self):
         try:
